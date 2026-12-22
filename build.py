@@ -31,7 +31,7 @@ the trading day it covers -- session_date() corrects the label.
     python build.py            # rebuild from the bar cache
     python build.py --refresh  # re-pull bars (TradingView on TV_CDP_PORT, default 9222)
 """
-import json, math, os, subprocess, sys, time, warnings
+import json, os, subprocess, sys, time, warnings
 import numpy as np
 import pandas as pd
 
@@ -43,7 +43,7 @@ CACHE = os.path.join(ROOT, "bars_cache.json")
 # no Desktop needed) and NODE_EXE=node; both return the same bars.
 FETCHER = os.path.join(ROOT, os.environ.get("FX_FETCHER", "fetch_bars.mjs"))
 OUT_HTML = os.path.join(ROOT, "forex_rrg.html")
-OUT_JSON = os.path.join(ROOT, "forex_rrg_data.json")
+TEMPLATE = os.path.join(ROOT, "template.html")
 OUT_STAMP = os.path.join(ROOT, "built_4h_bar.txt")   # read by run_4h.ps1's data guard
 NODE = os.environ.get("NODE_EXE", r"C:\Program Files\nodejs\node.exe")
 
@@ -62,19 +62,20 @@ PAIRS = ["EURUSD", "EURGBP", "EURJPY", "EURCHF", "EURCAD", "EURAUD", "EURNZD",
 FEED = "OANDA"
 FETCH = "1D:400,240:400"
 
-WINDOW = 60      # z-score lookback, bars
-ROC = 10         # momentum span, bars
-TAIL = 2         # trailing bars behind the head
-MIN_BARS = WINDOW + ROC + TAIL + 5
+WARMUP = 129     # bars the slower formula needs: 60 (ratio) + 10 (change) + 60 (its z-score) - 1
+MIN_BARS = WARMUP + 60
 
 # periods: (bars back, short label, description) -- heat map tabs and table columns
+# lengths: (bars, label) for the strength-over-time panels
 TIMEFRAMES = [
     {"key": "240", "label": "4H", "secs": 4 * 3600, "stale_days": 4,
-     "reach": "about 10 trading days",
-     "periods": [(1, "4H", "last 4H candle"), (6, "24H", "last six 4H candles")]},
+     "periods": [(1, "4H", "last 4H candle"), (6, "24H", "last six 4H candles"),
+                 (30, "1W", "last 30 4H candles (five sessions)")],
+     "lengths": [(30, "1W"), (60, "2W"), (120, "4W")]},
     {"key": "1D", "label": "Daily", "secs": 24 * 3600, "stale_days": 5,
-     "reach": "about 12 weeks",
-     "periods": [(1, "1D", "last daily candle"), (5, "1W", "last five sessions")]},
+     "periods": [(1, "1D", "last daily candle"), (5, "1W", "last five sessions"),
+                 (21, "1M", "last 21 sessions")],
+     "lengths": [(30, "6W"), (60, "3M"), (120, "6M")]},
 ]
 
 
@@ -159,97 +160,45 @@ def currency_indices(df):
         # Non-zero means an inverted leg or a missing cross: every mark would be
         # wrong but plausible, so refuse rather than publish it.
         raise SystemExit(f"basket is not the numeraire (max |log| {resid:.2e})")
-    return {c: np.exp(v) for c, v in logs.items()}, np.exp(basket), resid
-
-
-def rrg_points(px, bench):
-    """JdK RS-Ratio / RS-Momentum, z-score replication. Last TAIL+1 points."""
-    d = pd.concat({"p": px, "b": bench}, axis=1).dropna()
-    if len(d) < MIN_BARS:
-        return None
-    rs = 100.0 * d["p"] / d["b"]
-    ratio = 100 + (rs - rs.rolling(WINDOW).mean()) / rs.rolling(WINDOW).std()
-    mom_raw = ratio.diff(ROC)
-    mom = 100 + (mom_raw - mom_raw.rolling(WINDOW).mean()) / mom_raw.rolling(WINDOW).std()
-    pts = pd.concat({"x": ratio, "y": mom}, axis=1).dropna()
-    if len(pts) < TAIL + 1:
-        return None
-    tail = pts.iloc[-(TAIL + 1):]
-    if not all(map(math.isfinite, tail.to_numpy().ravel())):
-        return None
-    return [[round(float(a), 3), round(float(b), 3)] for a, b in tail.to_numpy()]
-
-
-def quadrant(x, y):
-    if x >= 100:
-        return "Leading" if y >= 100 else "Weakening"
-    return "Improving" if y >= 100 else "Lagging"
-
-
-def pct(s, n):
-    return round((float(s.iloc[-1]) / float(s.iloc[-1 - n]) - 1) * 100, 3)
-
-
-def point(t, name, s, bench, periods, **extra):
-    p = rrg_points(s, bench)
-    if p is None:
-        return None
-    (x, y), (x0, y0) = p[-1], p[0]
-    return dict(t=t, n=name, x=x, y=y, q=quadrant(x, y), tail=p,
-                dx=round(x - x0, 3), dy=round(y - y0, 3),
-                chg=[pct(s, n) for n, _, _ in periods], **extra)
+    return {c: np.exp(v) for c, v in logs.items()}, resid
 
 
 def build_tf(raw, tf):
+    """Closes and labels for one timeframe. template.html does the rest of the maths
+    (changes, strength, both RRG formulas), because it has to redo it for every
+    candle on the timeline anyway."""
     df = frame(raw, tf)
-    idx, basket, resid = currency_indices(df)
-    periods = tf["periods"]
-
-    heat = []
-    for n, key, desc in periods:
-        matrix = {a: {b: pct(rate(df, a, b), n) for b in CCY if b != a} for a in CCY}
-        strength = {c: pct(idx[c], n) for c in CCY}
-        heat.append({"key": key, "desc": desc, "n": n, "matrix": matrix, "strength": strength})
-
-    ccy_pts = [point(c, CCY_NAME[c], idx[c], basket, periods,
-                     level=round(float(idx[c].iloc[-1] / idx[c].iloc[0] * 100), 2))
-               for c in CCY]
-    unit = pd.Series(1.0, index=df.index)
-    pair_pts = [point(p, f"{CCY_NAME[p[:3]]} / {CCY_NAME[p[3:]]}", df[p], unit, periods,
-                      base=p[:3], quote=p[3:], level=round(float(df[p].iloc[-1]), 5))
-                for p in PAIRS]
-    dropped = [p for p, v in zip(CCY + PAIRS, ccy_pts + pair_pts) if v is None]
-    ccy_pts = [v for v in ccy_pts if v]
-    pair_pts = [v for v in pair_pts if v]
-
+    if len(df) < MIN_BARS:
+        raise SystemExit(f"{tf['label']}: only {len(df)} completed bars, need {MIN_BARS}")
+    idx, resid = currency_indices(df)
+    strength = {c: (float(idx[c].iloc[-1] / idx[c].iloc[-2]) - 1) * 100 for c in CCY}
     log(f"{tf['label']:<6} {len(df)} completed bars, last {stamp(tf, df.index[-1])}"
-        f"  basket residual {resid:.1e}"
-        + (f"  dropped: {', '.join(dropped)}" if dropped else ""))
-    log("       strength " + "  ".join(f"{c} {heat[0]['strength'][c]:+.2f}%" for c in
-                                       sorted(CCY, key=lambda c: -heat[0]['strength'][c])))
-    return {"key": tf["key"], "label": tf["label"], "reach": tf["reach"],
-            "bars": len(df), "last": stamp(tf, df.index[-1]),
-            "periods": [{"key": k, "desc": d, "n": n} for n, k, d in periods],
-            "heat": heat, "ccy": ccy_pts, "pairs": pair_pts,
-            "_last_raw": str(df.index[-1])}
+        f"  basket residual {resid:.1e}")
+    log("       strength " + "  ".join(f"{c} {strength[c]:+.2f}%" for c in
+                                       sorted(CCY, key=lambda c: -strength[c])))
+    # 4H candles are labelled by their CLOSE (epoch seconds), Daily by trading day.
+    times = ([str(d) for d in df.index] if tf["key"] == "1D"
+             else [int(t.timestamp()) + tf["secs"] for t in df.index])
+    return {"label": tf["label"], "t": times, "first": WARMUP,
+            "close": {p: [float(v) for v in df[p]] for p in PAIRS},
+            "periods": [{"key": k, "desc": d, "n": n} for n, k, d in tf["periods"]],
+            "lengths": tf["lengths"], "last": stamp(tf, df.index[-1])}
 
 
 def main():
     raw = fetch("--refresh" in sys.argv)
     views = [build_tf(raw, tf) for tf in TIMEFRAMES]
-    meta = {"generated": time.strftime("%Y-%m-%d %H:%M"), "tz": "Bangkok (UTC+7)",
-            "ccy": CCY, "pairs": len(PAIRS), "window": WINDOW, "roc": ROC, "tail": TAIL,
-            "feed": FEED}
-    four_h = next(v for v in views if v["key"] == "240")
-    for v in views:
-        v.pop("_last_raw")
-    json.dump({"meta": meta, "views": views}, open(OUT_JSON, "w", encoding="utf-8"))
-
-    from render import render
-    html = render(meta, views)
+    last_4h = views[0].pop("last")
+    views[1].pop("last")
+    data = {"built": time.strftime("%Y-%m-%d %H:%M"), "stamp": last_4h, "ccy": CCY,
+            "names": CCY_NAME, "pairs": PAIRS, "views": views}
+    html = open(TEMPLATE, encoding="utf-8").read()
+    if html.count("/*DATA*/null") != 1:
+        raise SystemExit("template.html has lost its /*DATA*/null slot")
+    html = html.replace("/*DATA*/null", json.dumps(data, separators=(",", ":")))
     open(OUT_HTML, "w", encoding="utf-8").write(html)
-    open(OUT_STAMP, "w", encoding="utf-8").write(four_h["last"])
-    log(f"wrote {os.path.basename(OUT_HTML)} ({len(html):,} bytes); 4H stamp {four_h['last']}")
+    open(OUT_STAMP, "w", encoding="utf-8").write(last_4h)
+    log(f"wrote {os.path.basename(OUT_HTML)} ({len(html):,} bytes); 4H stamp {last_4h}")
     return 0
 
 
