@@ -386,7 +386,7 @@ function heat(st){
   $('#rampmax').textContent = max.toFixed(2) + '%';
 }
 
-const W = 680, H = 580, M = {t:16, r:16, b:46, l:56};
+const W = 680, H = 580, M = {t:16, r:16, b:46, l:68};
 function step(span){ return [0.05,0.1,0.2,0.5,1,2,5].find(s => span/s <= 9) || 10; }
 function draw(rows){
   const svg = $('#plot'); svg.textContent = ''; svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
@@ -445,9 +445,11 @@ function draw(rows){
   }
 }
 const pick = r => state.mode === 'ccy' ? pickCcy(r.id) : (state.pair = state.pair === r.id ? null : r.id, render());
+/* Bloomberg values sit within a few tenths of 100, so two decimals would print 99.995 as 100.00 */
+const rs = v => v.toFixed(state.method === 'b' ? 3 : 2);
 const ageText = r => `${r.age}${r.capped ? '+' : ''}`;
 function rowTip(r){ return `<b>${state.mode === 'pairs' && !state.ccy ? r.id : r.name}</b> &middot; ${r.q}, ${ageText(r)} candle${r.age > 1 ? 's' : ''}<br>` +
-  `RS-Ratio ${r.x.toFixed(2)} &middot; RS-Momentum ${r.y.toFixed(2)}<br>` + view().periods.map((p, i) => `${p.key} ${fmt(r.chg[i])}%`).join(' &middot; '); }
+  `RS-Ratio ${rs(r.x)} &middot; RS-Momentum ${rs(r.y)}<br>` + view().periods.map((p, i) => `${p.key} ${fmt(r.chg[i])}%`).join(' &middot; '); }
 
 function table(rows){
   const per = view().periods, sel = state.mode === 'ccy' ? state.ccy : state.pair;
@@ -456,7 +458,7 @@ function table(rows){
   const key = r => state.sort === 'q' ? QORD[r.q]*1e4 - r.x : state.sort === 'id' ? r.id : state.sort[0] === 'c' ? r.chg[+state.sort[1]] : r[state.sort];
   $('#tbody').innerHTML = rows.slice().sort((a, b) => { const x = key(a), y = key(b); return (typeof x === 'string' ? x.localeCompare(y) : x-y)*state.dir; })
     .map(r => `<tr data-id="${r.id}" class="${r.id === sel ? 'on' : ''}"><td><b>${state.mode === 'pairs' && state.ccy ? r.name : r.id}</b></td><td>${sw(r.q)}${r.q}</td>` +
-      `<td>${ageText(r)}</td><td>${r.x.toFixed(2)}</td><td>${r.y.toFixed(2)}</td>` + r.chg.map(c => `<td>${fmt(c)}</td>`).join('') + '</tr>').join('');
+      `<td>${ageText(r)}</td><td>${rs(r.x)}</td><td>${rs(r.y)}</td>` + r.chg.map(c => `<td>${fmt(c)}</td>`).join('') + '</tr>').join('');
 }
 
 function rotation(){
