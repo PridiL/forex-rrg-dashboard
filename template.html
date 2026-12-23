@@ -248,14 +248,15 @@ const PNGNAME = {ccy:'currencies', pairs:'pairs'};
 const state = {tf:0, at:null, per:0, order:'fixed', mode:'ccy', method:'b', tail:2, ccy:null, pair:null, len:1,
                theme:'auto', sort:'q', dir:1};
 const KEEP = ['order','mode','method','tail','len','theme'], KEY = 'forex-rotation-2';   // new key = saved Z-score choices from before Bloomberg became the default are dropped
-let opening = '4H';
+let opening = '1H';
 try { const s = JSON.parse(localStorage.getItem(KEY)) || {};
-  /* saves from before the 1H view: tf was a position in [4H, Daily], len a number of candles */
-  opening = s.view || ['4H','Daily'][s.tf] || opening;
+  /* the timeframe is remembered as `open`; older saves (`tf`, `view`) held the former 4H default, so they are
+     ignored. In those len was a number of candles. */
+  opening = s.open || opening;
   if (s.len > 2) s.len = Math.max(0, [30,60,120].indexOf(s.len));
   for (const k of KEEP) if (typeof s[k] === typeof state[k]) state[k] = s[k]; } catch (e) {}
 state.tf = Math.max(0, VIEWS.findIndex(v => v.label === opening));
-function save(){ try { localStorage.setItem(KEY, JSON.stringify({view:view().label, ...Object.fromEntries(KEEP.map(k => [k, state[k]]))})); } catch (e) {} }
+function save(){ try { localStorage.setItem(KEY, JSON.stringify({open:view().label, ...Object.fromEntries(KEEP.map(k => [k, state[k]]))})); } catch (e) {} }
 
 /* ------------------------------ maths ----------------------------- */
 const view = () => VIEWS[state.tf];
