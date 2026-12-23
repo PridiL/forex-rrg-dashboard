@@ -1,29 +1,29 @@
-# Forex Rotation dashboard, refreshed after every 4H candle on GitHub's servers
+# Forex Rotation dashboard, refreshed every hour on GitHub's servers
 # (laptop on or off). Publishes https://pridil.github.io/forex-rrg-dashboard/.
 #
 # Bars: OANDA's 28 crosses from TradingView's public chart websocket
 # (fetch_bars_ws.mjs). Same numbers as the old laptop pipeline, which read them off a
-# private TradingView Desktop: on 2026-10-30 all 11,172 bars per timeframe matched
-# exactly.
+# private TradingView Desktop: on 2026-10-30 all 11,172 4H and Daily bars per timeframe
+# matched exactly.
 #
-# WHEN: every hour at :07. OANDA's 4H candles close every 4 hours on a grid that
-# shifts an hour with New York DST (01/05/09/13/17/21 UTC in summer, 02/06/... in
-# winter), so an hourly run never has to know which; it publishes only when the last
-# completed 4H candle differs from the one on the live page (stamp.txt). GitHub may
+# WHEN: every hour at :07. It publishes when the last completed 1H candle differs from
+# the one on the live page (stamp.txt), so every hour the market is open; the 4H and
+# Daily views move in the same run when their own candles close. The usual trigger is an
+# outside workflow_dispatch call at :07; the cron below is the fallback. GitHub may
 # start scheduled runs late or skip them - the next hour simply catches up. A manual
 # run (or an external workflow_dispatch call) with force=true always publishes.
 #
 # Market shut (Fri 17:10 to Sun 17:00 New York): skipped before anything is fetched.
 # Fails (red run + GitHub email) on a fetch/build error or a privacy-scan flag;
 # nothing is published then, and the page keeps its last good build.
-name: Forex RRG 4H
+name: Forex RRG hourly
 on:
   schedule:
     - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "Publish even if the 4H candle has not moved"
+        description: "Publish even if there is no new 1H candle"
         type: boolean
         default: false
 permissions:
@@ -75,7 +75,7 @@ jobs:
         if: steps.market.outputs.open == 'true'
         run: python build.py --refresh || { echo "build failed - retrying in 60 s"; sleep 60; python build.py --refresh; }
 
-      - name: New 4H candle?
+      - name: New 1H candle?
         id: guard
         if: steps.market.outputs.open == 'true'
         run: |
@@ -84,7 +84,7 @@ jobs:
           echo "built: '$stamp'   live: '$live'"
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
           if [ "$stamp" = "$live" ] && [ "${{ inputs.force }}" != "true" ]; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"; echo "No new 4H candle - not publishing."
+            echo "publish=false" >> "$GITHUB_OUTPUT"; echo "No new 1H candle - not publishing."
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi

@@ -1,5 +1,5 @@
 """Build the Forex Rotation dashboard: a myfxbook-style heat map plus Relative
-Rotation Graphs, on 4H and Daily only.
+Rotation Graphs, on 1H, 4H and Daily (1H added 2026-12-23).
 
 Universe: the eight majors of the myfxbook heat map -- USD EUR GBP JPY CHF CAD AUD
 NZD -- and all C(8,2) = 28 crosses between them, read from OANDA on TradingView.
@@ -16,14 +16,14 @@ enters one index as +log rate and another as -log rate. So:
   Pairs RRG        RS = the pair price itself, against that same unit
 
 Dropping DXY also removed both grid bugs of the earlier build: every symbol is an
-OANDA pair on one 4H grid, so 4H bars are pulled natively -- no resampling from
-1H, no DST phase offset to derive, no session-stamp mismatch.
+OANDA pair on one grid, so 1H and 4H bars are both pulled natively -- no
+resampling, no DST phase offset to derive, no session-stamp mismatch.
 
-COMPLETED BARS ONLY. The scheduled run fires five minutes after each 4H close,
-when the newest 4H bar is five minutes old; plotting it would add a near-empty
-point to every tail. So the forming bar is dropped on both timeframes. The 4H view
-therefore moves every run and the Daily view once a day, when the FX day closes
-at 17:00 New York.
+COMPLETED BARS ONLY. The scheduled run fires a few minutes after each hour, when
+the newest 1H bar is minutes old; plotting it would add a near-empty point to every
+tail. So the forming bar is dropped on every timeframe. The 1H view moves every run,
+the 4H view every fourth, and the Daily view once a day, when the FX day closes at
+17:00 New York.
 
 TradingView stamps a daily FX bar at the session OPEN (21:00 UTC), a day behind
 the trading day it covers -- session_date() corrects the label.
@@ -44,7 +44,8 @@ CACHE = os.path.join(ROOT, "bars_cache.json")
 FETCHER = os.path.join(ROOT, os.environ.get("FX_FETCHER", "fetch_bars.mjs"))
 OUT_HTML = os.path.join(ROOT, "forex_rrg.html")
 TEMPLATE = os.path.join(ROOT, "template.html")
-OUT_STAMP = os.path.join(ROOT, "built_4h_bar.txt")   # read by run_4h.ps1's data guard
+# Newest completed 1H candle: the publish gate in pages.yml (the file kept its 4H-era name).
+OUT_STAMP = os.path.join(ROOT, "built_4h_bar.txt")
 NODE = os.environ.get("NODE_EXE", r"C:\Program Files\nodejs\node.exe")
 
 CCY = ["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD"]
@@ -60,14 +61,19 @@ PAIRS = ["EURUSD", "EURGBP", "EURJPY", "EURCHF", "EURCAD", "EURAUD", "EURNZD",
          "CADJPY", "CADCHF",
          "CHFJPY"]
 FEED = "OANDA"
-FETCH = "1D:400,240:400"
+FETCH = "1D:400,240:400,60:400"
 
 WARMUP = 129     # bars the slower formula needs: 60 (ratio) + 10 (change) + 60 (its z-score) - 1
 MIN_BARS = WARMUP + 60
 
 # periods: (bars back, short label, description) -- heat map tabs and table columns
 # lengths: (bars, label) for the strength-over-time panels
+# The first one is the fastest: its newest candle is the page's stamp.
 TIMEFRAMES = [
+    {"key": "60", "label": "1H", "secs": 3600, "stale_days": 4,
+     "periods": [(1, "1H", "last 1H candle"), (4, "4H", "last four 1H candles"),
+                 (24, "24H", "last 24 1H candles")],
+     "lengths": [(24, "1D"), (72, "3D"), (120, "1W")]},
     {"key": "240", "label": "4H", "secs": 4 * 3600, "stale_days": 4,
      "periods": [(1, "4H", "last 4H candle"), (6, "24H", "last six 4H candles"),
                  (30, "1W", "last 30 4H candles (five sessions)")],
@@ -176,7 +182,7 @@ def build_tf(raw, tf):
         f"  basket residual {resid:.1e}")
     log("       strength " + "  ".join(f"{c} {strength[c]:+.2f}%" for c in
                                        sorted(CCY, key=lambda c: -strength[c])))
-    # 4H candles are labelled by their CLOSE (epoch seconds), Daily by trading day.
+    # 1H and 4H candles are labelled by their CLOSE (epoch seconds), Daily by trading day.
     times = ([str(d) for d in df.index] if tf["key"] == "1D"
              else [int(t.timestamp()) + tf["secs"] for t in df.index])
     return {"label": tf["label"], "t": times, "first": WARMUP,
@@ -188,17 +194,16 @@ def build_tf(raw, tf):
 def main():
     raw = fetch("--refresh" in sys.argv)
     views = [build_tf(raw, tf) for tf in TIMEFRAMES]
-    last_4h = views[0].pop("last")
-    views[1].pop("last")
-    data = {"built": time.strftime("%Y-%m-%d %H:%M"), "stamp": last_4h, "ccy": CCY,
+    newest = [v.pop("last") for v in views][0]
+    data = {"built": time.strftime("%Y-%m-%d %H:%M"), "stamp": newest, "ccy": CCY,
             "names": CCY_NAME, "pairs": PAIRS, "views": views}
     html = open(TEMPLATE, encoding="utf-8").read()
     if html.count("/*DATA*/null") != 1:
         raise SystemExit("template.html has lost its /*DATA*/null slot")
     html = html.replace("/*DATA*/null", json.dumps(data, separators=(",", ":")))
     open(OUT_HTML, "w", encoding="utf-8").write(html)
-    open(OUT_STAMP, "w", encoding="utf-8").write(last_4h)
-    log(f"wrote {os.path.basename(OUT_HTML)} ({len(html):,} bytes); 4H stamp {last_4h}")
+    open(OUT_STAMP, "w", encoding="utf-8").write(newest)
+    log(f"wrote {os.path.basename(OUT_HTML)} ({len(html):,} bytes); stamp {newest}")
     return 0
 
 

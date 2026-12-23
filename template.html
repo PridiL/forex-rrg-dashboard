@@ -228,8 +228,9 @@ table.list tbody tr:hover, table.list tbody tr.on{background:var(--chip)}
   relative strength / its 30-candle average, and RS-Momentum is 100 &times; RS-Ratio / its own 9-candle average.
   <em>Z-score 60/10</em>: RS-Ratio is 100 + the 60-candle z-score of relative strength, and RS-Momentum is 100 + the
   60-candle z-score of its 10-candle change. The two can put a currency in different quadrants.</p>
-  <p><strong>Candles.</strong> The forming candle is never shown. The 4H view moves a few minutes after each 4H close, the
-  Daily view once a day after the 17:00 New York close.</p>
+  <p><strong>Candles.</strong> The forming candle is never shown. The page updates every hour while the market is open,
+  about ten minutes past the hour, and an open tab picks the update up by itself. The 1H view moves every time, the 4H
+  view when a 4H candle closes, and the Daily view once a day after the 17:00 New York close.</p>
   <p>A screening view of relative strength, not a recommendation to trade.</p>
 </details>
 
@@ -244,12 +245,17 @@ const QORD = {Leading:1, Weakening:2, Lagging:3, Improving:4};
 const PNGNAME = {ccy:'currencies', pairs:'pairs'};
 
 /* ----------------------------- state ------------------------------ */
-const state = {tf:0, at:null, per:0, order:'fixed', mode:'ccy', method:'b', tail:2, ccy:null, pair:null, len:60,
+const state = {tf:0, at:null, per:0, order:'fixed', mode:'ccy', method:'b', tail:2, ccy:null, pair:null, len:1,
                theme:'auto', sort:'q', dir:1};
-const KEEP = ['tf','order','mode','method','tail','len','theme'], KEY = 'forex-rotation-2';   // new key = saved Z-score choices from before Bloomberg became the default are dropped
-try { const s = JSON.parse(localStorage.getItem(KEY)) || {}; for (const k of KEEP) if (typeof s[k] === typeof state[k]) state[k] = s[k]; } catch (e) {}
-if (!VIEWS[state.tf]) state.tf = 0;
-function save(){ try { localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(KEEP.map(k => [k, state[k]])))); } catch (e) {} }
+const KEEP = ['order','mode','method','tail','len','theme'], KEY = 'forex-rotation-2';   // new key = saved Z-score choices from before Bloomberg became the default are dropped
+let opening = '4H';
+try { const s = JSON.parse(localStorage.getItem(KEY)) || {};
+  /* saves from before the 1H view: tf was a position in [4H, Daily], len a number of candles */
+  opening = s.view || ['4H','Daily'][s.tf] || opening;
+  if (s.len > 2) s.len = Math.max(0, [30,60,120].indexOf(s.len));
+  for (const k of KEEP) if (typeof s[k] === typeof state[k]) state[k] = s[k]; } catch (e) {}
+state.tf = Math.max(0, VIEWS.findIndex(v => v.label === opening));
+function save(){ try { localStorage.setItem(KEY, JSON.stringify({view:view().label, ...Object.fromEntries(KEEP.map(k => [k, state[k]]))})); } catch (e) {} }
 
 /* ------------------------------ maths ----------------------------- */
 const view = () => VIEWS[state.tf];
@@ -358,7 +364,7 @@ function tiles(st){
     `<div class="tile"><div class="k">Strongest, ${per.key}</div><div class="v">${top[0]}</div><div class="d">${fmt(top[1])}%</div></div>` +
     `<div class="tile"><div class="k">Weakest, ${per.key}</div><div class="v">${bot[0]}</div><div class="d">${fmt(bot[1])}%</div></div>` +
     `<div class="tile"><div class="k">That pair</div><div class="v">${p[0]}</div><div class="d">${fmt(p[1])}%</div></div>` +
-    `<div class="tile wide"><div class="k">Changed quadrant on this ${view().label === '4H' ? '4H' : 'daily'} candle</div><div class="moves">` +
+    `<div class="tile wide"><div class="k">Changed quadrant on this ${view().label === 'Daily' ? 'daily' : view().label} candle</div><div class="moves">` +
     (moved.length ? moved.map(r => `<span><b>${r.id}</b> ${r.was} &rarr; ${sw(r.q)}${r.q}</span>`).join('')
                   : `<span style="color:var(--text-secondary)">None. Every currency stayed where it was.</span>`) + '</div></div>';
 }
@@ -387,7 +393,7 @@ function heat(st){
 }
 
 const W = 680, H = 580, M = {t:16, r:16, b:46, l:68};
-function step(span){ return [0.05,0.1,0.2,0.5,1,2,5].find(s => span/s <= 9) || 10; }
+function step(span){ return [0.002,0.005,0.01,0.02,0.05,0.1,0.2,0.5,1,2,5].find(s => span/s <= 9) || 10; }
 function draw(rows){
   const svg = $('#plot'); svg.textContent = ''; svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const C = Object.fromEntries(['--grid','--axis','--muted','--text-primary','--text-secondary','--surface-1', ...Object.values(Q)].map(k => [k, css(k)]));
@@ -399,7 +405,7 @@ function draw(rows){
   for (const [q, x, y] of [['Improving',M.l,M.t],['Leading',cx,M.t],['Lagging',M.l,cy],['Weakening',cx,cy]])
     el('rect', {x, y, width:cx-M.l, height:cy-M.t, fill:C[Q[q]], 'fill-opacity':.07}, svg);
   for (const [h, ax] of [[hx, 0], [hy, 1]]){
-    const s = step(2*h), d = s < 0.1 ? 2 : s < 1 ? 1 : 0;
+    const s = step(2*h), d = s < 0.01 ? 3 : s < 0.1 ? 2 : s < 1 ? 1 : 0;
     for (let k = -Math.floor(h/s + 1e-9); k*s <= h+1e-9; k++){
       const v = 100+k*s, p = ax ? Y(v) : X(v);
       el('line', ax ? {x1:M.l,x2:R,y1:p,y2:p,stroke:C['--grid']} : {x1:p,x2:p,y1:M.t,y2:B,stroke:C['--grid']}, svg);
@@ -445,8 +451,9 @@ function draw(rows){
   }
 }
 const pick = r => state.mode === 'ccy' ? pickCcy(r.id) : (state.pair = state.pair === r.id ? null : r.id, render());
-/* Bloomberg values sit within a few tenths of 100, so two decimals would print 99.995 as 100.00 */
-const rs = v => v.toFixed(state.method === 'b' ? 3 : 2);
+/* Bloomberg values sit within a few tenths of 100, so two decimals would print 99.995 as 100.00;
+   a value still rounding to 100 gets more, so it never seems to contradict its quadrant */
+const rs = v => { let d = state.method === 'b' ? 3 : 2; while (d < 5 && +v.toFixed(d) === 100) d++; return v.toFixed(d); };
 const ageText = r => `${r.age}${r.capped ? '+' : ''}`;
 function rowTip(r){ return `<b>${state.mode === 'pairs' && !state.ccy ? r.id : r.name}</b> &middot; ${r.q}, ${ageText(r)} candle${r.age > 1 ? 's' : ''}<br>` +
   `RS-Ratio ${rs(r.x)} &middot; RS-Momentum ${rs(r.y)}<br>` + view().periods.map((p, i) => `${p.key} ${fmt(r.chg[i])}%`).join(' &middot; '); }
@@ -476,7 +483,7 @@ function rotation(){
 const PW = 260, PH = 110;
 let path = null;
 function paths(){
-  const i = at(), n = Math.min(state.len, i), from = i-n;
+  const i = at(), n = Math.min(view().lengths[state.len][0], i), from = i-n;
   const S = Object.fromEntries(CCY.map(c => [c, Array.from({length:n+1}, (_, k) => (index(c)[from+k]/index(c)[from]-1)*100)]));
   const m = Math.max(...CCY.flatMap(c => S[c].map(Math.abs)))*1.08 || 1;
   const x = k => 2 + k/n*(PW-4), y = v => PH/2 - v/m*(PH/2-3), pts = s => s.map((v, k) => `${x(k).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
@@ -525,9 +532,9 @@ function render(){
   seg('#perseg', v.periods.map((p, k) => [k, p.key]), 'per');
   seg('#orderseg', [['fixed','Fixed order'],['rank','By strength']], 'order');
   seg('#modeseg', [['ccy','Currencies'],['pairs','Pairs']], 'mode', () => { state.pair = null; });
-  seg('#lenseg', v.lengths.map(([n, l]) => [n, l]), 'len');
+  seg('#lenseg', v.lengths.map(([, l], k) => [k, l]), 'len');
   Object.assign($('#slide'), {min:v.first, max:last(), value:i});
-  $('#when').textContent = v.label === '4H' ? `Closed ${stampText(i)}` : `Session ${stampText(i)}`;
+  $('#when').textContent = v.label === 'Daily' ? `Session ${stampText(i)}` : `Closed ${stampText(i)}`;
   $('#time').classList.toggle('past', i !== last());
   $('#prev').disabled = i <= v.first; $('#next').disabled = $('#latest').disabled = i === last();
   tiles(st); heat(st); rotation(); paths();
@@ -574,7 +581,7 @@ $('#png').onclick = () => {
     g.fillStyle = css('--text-primary'); g.font = `600 19px ${F}`;
     g.fillText(state.mode === 'ccy' ? 'Forex rotation: currencies' : state.ccy ? `Forex rotation: ${state.ccy} against each currency` : 'Forex rotation: pairs', 16, 30);
     g.fillStyle = css('--text-secondary'); g.font = `13px ${F}`;
-    g.fillText(`${view().label} candles · ${$('#when').textContent}${view().label === '4H' ? ' Bangkok' : ''} · tail ${state.tail}`, 16, 51);
+    g.fillText(`${view().label} candles · ${$('#when').textContent}${view().label === 'Daily' ? '' : ' Bangkok'} · tail ${state.tail}`, 16, 51);
     g.drawImage(img, 0, HEAD, W, H);
     g.font = `11.5px ${F}`; g.textAlign = 'right';
     g.fillText(`Data: OANDA via TradingView · ${$('#method').selectedOptions[0].text}`, W-16, HEAD+H+18);
@@ -585,15 +592,30 @@ $('#png').onclick = () => {
   img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 };
 
-/* stamps sort as text, so only a LATER candle than this page's offers a refresh */
+/* A new candle is taken into the open page: same settings, same scroll, and a replayed
+   candle stays put. stamps sort as text, so only a LATER candle counts. If the new page
+   cannot be read as data, the button offers a normal refresh instead. */
 async function check(){ try { const r = await fetch('stamp.txt?v=' + Date.now(), {cache:'no-store'});
-  const s = r.ok ? (await r.text()).trim() : ''; if (/^\d{4}-/.test(s) && s > DATA.stamp) $('#fresh').hidden = false; } catch (e) {} }
+  const s = r.ok ? (await r.text()).trim() : ''; if (/^\d{4}-/.test(s) && s > DATA.stamp && !timer) await pull(); } catch (e) {} }
+async function pull(){
+  try {
+    const r = await fetch(location.pathname + '?v=' + Date.now(), {cache:'no-store'});
+    const d = JSON.parse(/^const DATA = (\{.*\});\r?$/m.exec(await r.text())[1]);
+    if (d.stamp <= DATA.stamp) return;   // the server still hands out the old page; next check gets it
+    if (d.views.map(v => v.label).join() !== VIEWS.map(v => v.label).join()) throw 0;
+    const t = state.at === null ? null : view().t[state.at];
+    Object.assign(DATA, {built:d.built, stamp:d.stamp}); VIEWS.splice(0, VIEWS.length, ...d.views); memo.clear();
+    const i = t === null ? -1 : view().t.indexOf(t);
+    state.at = i < view().first || i === last() ? null : i;
+    $('#built').textContent = DATA.built + ' Bangkok'; $('#fresh').hidden = true; hideTip(); render();
+  } catch (e) { $('#fresh').hidden = false; }
+}
 $('#fresh').onclick = () => { location.href = location.pathname + '?v=' + Date.now(); };
 setInterval(check, 5*60*1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
 
 $('#built').textContent = DATA.built + ' Bangkok';
-theme(); render();
+theme(); render(); check();   // a cached copy of the page can be a candle behind
 </script>
 </body>
 </html>
